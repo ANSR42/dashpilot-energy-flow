@@ -1,0 +1,6 @@
+{
+  "manifestVersion": 1,
+  "id": "energy",
+  "name": "Energy Flow",
+  "settings": ["useImperial", "darkMode", "alwaysOnBlindSpotMonitor"]
+}
