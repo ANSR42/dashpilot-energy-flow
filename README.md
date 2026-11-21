@@ -7,7 +7,6 @@ This repository is only the dash itself: a static web app. It does not include A
 ```
 index.html      self-contained (inline CSS/JS, no CDNs)
 manifest.json   id: "energy"
-preview.jpg     catalog thumbnail
 ```
 
 ## Load it in DashPilot by URL
