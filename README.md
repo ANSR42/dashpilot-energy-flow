@@ -14,14 +14,14 @@ preview.jpg     catalog thumbnail
 
 DashPilot's developer settings can only load a **published web app**. Enter an `http://` or `https://` URL. A zip file or a file from Google Drive will not work (you may see "press Drive", then a black screen).
 
-**Live URL:** https://dashpilot-energy-flow.vercel.app/
+Enter the HTTPS production URL of this dash (index.html is at the site root). A Vercel production URL will be added here once the project is deployed with deployment protection off.
 
 1. Open **DashPilot → Settings → Developer**.
-2. Under **Load dash app from URL**, enter:
+2. Under **Load dash app from URL**, enter the production URL, for example:
 
    `https://dashpilot-energy-flow.vercel.app/`
 
-   (or `https://dashpilot-energy-flow.vercel.app/index.html`).
+   (or the same URL with `/index.html`).
 3. Tap **Load**, then **Drive**.
 4. On the home screen, select your **DashKit** data source for live car data. If you are not in the car, pick **Demo** — that still uses the real DashPilot bridge.
 
