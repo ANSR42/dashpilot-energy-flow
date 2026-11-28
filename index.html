@@ -1092,6 +1092,7 @@ html[data-capture="1"] .bsd {
   const staticMode = params.get("static") === "1";
   const captureMode = params.get("capture") === "1" || staticMode;
   const forceDemo = params.get("demo") === "1";
+  const mockMode = params.get("mock") === "1";
   const themeParam = params.get("theme");
 
   const target = Object.assign({}, DEFAULTS);
@@ -1875,6 +1876,174 @@ html[data-capture="1"] .bsd {
     return v != null && v !== "" && Number.isFinite(Number(v));
   }
 
+  // --- Energy cards: teach the dash the upcoming DashValues fields ---
+  // ESTIMATE ONLY. The car reports seat heaters as a 0-3 level, not watts.
+  // These assumed watts at OFF / LEVEL1 / LEVEL2 / LEVEL3 are placeholders
+  // to be calibrated on a car test. They are not measurements.
+  const SEAT_HEAT_WATTS_AT_LEVEL = [0, 200, 400, 600];
+  const SEAT_LEVEL_KEYS = [
+    "seatHeatLevelFL",
+    "seatHeatLevelFR",
+    "seatHeatLevelRL",
+    "seatHeatLevelRC",
+    "seatHeatLevelRR"
+  ];
+  const BATTERY_HEAT_STATE_KEYS = [
+    "bmsKeepWarmRequest",
+    "bmsActiveHeatingWorthwhile",
+    "bmsHvacPowerRequest",
+    "bmsPowerDissipation",
+    "bmsInletActiveHeatTarget",
+    "coolantWasteHeatRequestType",
+    "coolantFlowBatActual"
+  ];
+
+  function hasOwn(obj, key) {
+    return !!(obj && Object.prototype.hasOwnProperty.call(obj, key));
+  }
+
+  // A finite value, including 0, only if the field is actually present.
+  // If an *Available flag is present and false, the value is ignored.
+  // Missing, null, undefined, "" or NaN leave the card on "--".
+  function provided(car, key, availableKey) {
+    try {
+      if (availableKey && hasOwn(car, availableKey)) {
+        if (!boolish(car[availableKey])) return null;
+        return hasFinite(car[key]) ? Number(car[key]) : null;
+      }
+      if (hasOwn(car, key) && hasFinite(car[key])) return Number(car[key]);
+    } catch (e) {
+      return null;
+    }
+    return null;
+  }
+
+  function batteryHeatActive(car) {
+    if (boolish(car.bmsKeepWarmRequest)) return true;
+    if (boolish(car.bmsActiveHeatingWorthwhile)) return true;
+    if (boolish(car.bmsHvacPowerRequest)) return true;
+    if (hasFinite(car.coolantWasteHeatRequestType) && Number(car.coolantWasteHeatRequestType) > 0) return true;
+    if (hasFinite(car.coolantFlowBatActual) && Number(car.coolantFlowBatActual) > 0
+        && hasFinite(car.bmsInletActiveHeatTarget) && Number(car.bmsInletActiveHeatTarget) > -20) {
+      return true;
+    }
+    return false;
+  }
+
+  function applyEnergyBranches(car, next) {
+    const front = provided(car, "frontMotorKw", "frontMotorKwAvailable");
+    const rear = provided(car, "rearMotorKw", "rearMotorKwAvailable");
+
+    // Seat heating: prefer the 0-3 levels, then a ready-made kW value.
+    let seat = null;
+    const seatLevels = [];
+    SEAT_LEVEL_KEYS.forEach(function (k) {
+      const v = provided(car, k, "seatHeatLevelAvailable");
+      if (v != null) seatLevels.push(clamp(Math.round(v), 0, 3));
+    });
+    if (seatLevels.length > 0) {
+      let watts = 0;
+      seatLevels.forEach(function (lv) { watts += SEAT_HEAT_WATTS_AT_LEVEL[lv] || 0; });
+      seat = watts / 1000;
+    } else {
+      seat = provided(car, "seatHeatKw", "seatHeatKwAvailable");
+    }
+
+    // Climate: compressor kW + cabin PTC heater kW.
+    let climate = null;
+    const compressor = provided(car, "compressorKw", "compressorKwAvailable");
+    let ptc = provided(car, "ptcHeaterKw", "ptcHeaterKwAvailable");
+    if (ptc == null) {
+      const ptcV = provided(car, "ptcVoltageHV", null);
+      const ptcL = provided(car, "ptcCurrentLeftHV", null);
+      const ptcR = provided(car, "ptcCurrentRightHV", null);
+      if (ptcV != null && (ptcL != null || ptcR != null)) {
+        ptc = ptcV * ((ptcL || 0) + (ptcR || 0)) / 1000;
+      }
+    }
+    if (compressor != null || ptc != null) {
+      climate = (compressor || 0) + (ptc || 0);
+    } else {
+      climate = provided(car, "climateKw", "climateKwAvailable");
+    }
+
+    // Battery heating: DI + DIS heatPowerActual, only when BMS/coolant say heat is on.
+    let battery = null;
+    const rearHeat = provided(car, "rearHeatPowerKw", "rearHeatPowerKwAvailable");
+    const frontHeat = provided(car, "frontHeatPowerKw", "frontHeatPowerKwAvailable");
+    const haveState = BATTERY_HEAT_STATE_KEYS.some(function (k) { return hasOwn(car, k); });
+    if (rearHeat != null || frontHeat != null) {
+      if (haveState) {
+        battery = batteryHeatActive(car) ? Math.max(0, (rearHeat || 0) + (frontHeat || 0)) : 0;
+      }
+    } else {
+      battery = provided(car, "batteryHeatKw", "batteryHeatKwAvailable");
+    }
+
+    // Other: pack power minus the rest, never below 0.
+    let other = null;
+    const packKnown = liveFlags.packKw && hasFinite(next.packKw);
+    if (packKnown && front != null && rear != null && seat != null && climate != null && battery != null) {
+      other = Math.max(0, Number(next.packKw) - front - rear - seat - climate - battery);
+    } else {
+      const direct = provided(car, "otherKw", "otherKwAvailable");
+      if (direct != null) other = Math.max(0, direct);
+    }
+
+    const computed = {
+      frontMotorKw: front,
+      rearMotorKw: rear,
+      seatHeatKw: seat,
+      climateKw: climate,
+      batteryHeatKw: battery,
+      otherKw: other
+    };
+    ENERGY_KEYS.forEach(function (k) {
+      if (computed[k] != null && Number.isFinite(computed[k])) {
+        next[k] = computed[k];
+        branchKnown[k] = true;
+      } else {
+        next[k] = 0;
+        branchKnown[k] = false;
+      }
+    });
+  }
+
+  // ?mock=1 only. Feeds the same fromCarState path the live bridge will use.
+  const MOCK_CAR_STATE = {
+    egoSpeed: 68,
+    isImperial: true,
+    darkMode: true,
+    nominalEnergyRemaining: 60,
+    fullPackEnergy: 81,
+    energyBuffer: 4,
+    packVoltage: 360,
+    packCurrent: 201.11,
+    packTMin: 86,
+    packTMax: 88,
+    maxRegenPower: 70,
+    maxDischargePower: 120,
+    adasOn: false,
+    leftBlindSpot: 0,
+    rightBlindSpot: 0,
+    frontMotorKw: 28.6,
+    frontMotorKwAvailable: true,
+    rearMotorKw: 32.0,
+    rearMotorKwAvailable: true,
+    seatHeatLevelFL: 3,
+    seatHeatLevelFR: 2,
+    seatHeatLevelRL: 1,
+    seatHeatLevelRC: 0,
+    seatHeatLevelRR: 0,
+    compressorKw: 2.8,
+    ptcHeaterKw: 1.4,
+    frontHeatPowerKw: 2.4,
+    rearHeatPowerKw: 3.2,
+    bmsKeepWarmRequest: 1,
+    coolantWasteHeatRequestType: 1,
+    coolantFlowBatActual: 6
+  };
+
   function fromCarState(car) {
     if (typeof car === "string") {
       try { car = JSON.parse(car); } catch (e) { return; }
@@ -1969,15 +2138,7 @@ html[data-capture="1"] .bsd {
 
     if (typeof car.darkMode === "boolean") next.theme = car.darkMode ? "dark" : "light";
 
-    ENERGY_KEYS.forEach((k) => {
-      if (hasFinite(car[k])) {
-        next[k] = Number(car[k]);
-        branchKnown[k] = true;
-      } else {
-        next[k] = 0;
-        branchKnown[k] = false;
-      }
-    });
+    applyEnergyBranches(car, next);
 
     applyState(next, firstLive ? { snap: true } : {});
   }
@@ -2008,11 +2169,41 @@ html[data-capture="1"] .bsd {
     rightBlinker: "getRightBlinker",
     alwaysOnBlindSpotMonitor: "isAlwaysOnBlindSpotMonitor",
     frontMotorKw: "getFrontMotorKw",
+    frontMotorKwAvailable: "isFrontMotorKwAvailable",
     rearMotorKw: "getRearMotorKw",
+    rearMotorKwAvailable: "isRearMotorKwAvailable",
     seatHeatKw: "getSeatHeatKw",
+    seatHeatKwAvailable: "isSeatHeatKwAvailable",
+    seatHeatLevelFL: "getSeatHeatLevelFL",
+    seatHeatLevelFR: "getSeatHeatLevelFR",
+    seatHeatLevelRL: "getSeatHeatLevelRL",
+    seatHeatLevelRC: "getSeatHeatLevelRC",
+    seatHeatLevelRR: "getSeatHeatLevelRR",
+    seatHeatLevelAvailable: "isSeatHeatLevelAvailable",
     climateKw: "getClimateKw",
+    climateKwAvailable: "isClimateKwAvailable",
+    compressorKw: "getCompressorKw",
+    compressorKwAvailable: "isCompressorKwAvailable",
+    ptcHeaterKw: "getPtcHeaterKw",
+    ptcHeaterKwAvailable: "isPtcHeaterKwAvailable",
+    ptcVoltageHV: "getPtcVoltageHV",
+    ptcCurrentLeftHV: "getPtcCurrentLeftHV",
+    ptcCurrentRightHV: "getPtcCurrentRightHV",
     batteryHeatKw: "getBatteryHeatKw",
-    otherKw: "getOtherKw"
+    batteryHeatKwAvailable: "isBatteryHeatKwAvailable",
+    frontHeatPowerKw: "getFrontHeatPowerKw",
+    frontHeatPowerKwAvailable: "isFrontHeatPowerKwAvailable",
+    rearHeatPowerKw: "getRearHeatPowerKw",
+    rearHeatPowerKwAvailable: "isRearHeatPowerKwAvailable",
+    bmsKeepWarmRequest: "getBmsKeepWarmRequest",
+    bmsActiveHeatingWorthwhile: "isBmsActiveHeatingWorthwhile",
+    bmsHvacPowerRequest: "isBmsHvacPowerRequest",
+    bmsPowerDissipation: "getBmsPowerDissipation",
+    bmsInletActiveHeatTarget: "getBmsInletActiveHeatTarget",
+    coolantWasteHeatRequestType: "getCoolantWasteHeatRequestType",
+    coolantFlowBatActual: "getCoolantFlowBatActual",
+    otherKw: "getOtherKw",
+    otherKwAvailable: "isOtherKwAvailable"
   };
 
   function nativeCall(method) {
@@ -2176,7 +2367,12 @@ html[data-capture="1"] .bsd {
     const scene = params.get("scene");
     const live = hasBridge();
     safe("initial state", function () {
-      if (scene && PRESETS[scene]) {
+      if (mockMode) {
+        const mock = Object.assign({}, MOCK_CAR_STATE);
+        if (themeParam === "light") mock.darkMode = false;
+        if (themeParam === "dark") mock.darkMode = true;
+        fromCarState(mock);
+      } else if (scene && PRESETS[scene]) {
         applyState(Object.assign({}, PRESETS[scene], themeParam ? { theme: themeParam } : {}), { snap: true });
       } else if (staticMode) {
         applyState(Object.assign({}, PRESETS.accel, themeParam ? { theme: themeParam } : {}), { snap: true });
@@ -2184,7 +2380,7 @@ html[data-capture="1"] .bsd {
         awaitingData();
       }
 
-      const canAuto = forceDemo && !staticMode && !live && !liveBridgeSeen;
+      const canAuto = forceDemo && !mockMode && !staticMode && !live && !liveBridgeSeen;
       if (live) html.setAttribute("data-live", "1");
       if (canAuto) {
         if (!scene) applyState(Object.assign({}, PRESETS.accel, { theme: target.theme }), { snap: true });

@@ -41,7 +41,24 @@ When the dash is open inside DashPilot and a real data source is connected (`das
 | Blind-spot glows | `leftBlindSpot` / `rightBlindSpot` | Honors `alwaysOnBlindSpotMonitor` |
 | Session kWh | Integrated from known pack discharge | Reset with the refresh button |
 
-**Front motor, rear motor, seats, climate, battery heat, and other consumers are not in stock CarState.** On a live connection those six cards show **—**, stay visually idle, and their energy lines stay disconnected. Pack kW is not split across them.
+**Front motor, rear motor, seats, climate, battery heat, and other consumers** stay on **—** until DashPilot starts sending the fields below. Missing or null fields leave that card on **—** and do not break the rest. The look of an empty card is unchanged.
+
+When those values arrive, the six cards fill on their own:
+
+| Card | DashValues fields | How the number is made |
+|---|---|---|
+| Front motor | `frontMotorKw` (`frontMotorKwAvailable`) | kW as sent (DIS_elecPower) |
+| Rear motor | `rearMotorKw` (`rearMotorKwAvailable`) | kW as sent (DI_elecPower) |
+| Seat heating | `seatHeatLevelFL` / `FR` / `RL` / `RC` / `RR` (`seatHeatLevelAvailable`) | **Estimate** from the 0–3 heat levels. Assumed watts per level are placeholders to be calibrated; they are not a measurement. Or a ready-made `seatHeatKw` if no levels are sent. |
+| Climate | `compressorKw`, `ptcHeaterKw` (or `ptcVoltageHV` × left/right current) | Compressor watts plus heater watts, in kW |
+| Battery heating | `frontHeatPowerKw`, `rearHeatPowerKw`, plus `bmsKeepWarmRequest`, `bmsActiveHeatingWorthwhile`, `bmsHvacPowerRequest`, `bmsPowerDissipation`, `bmsInletActiveHeatTarget`, `coolantWasteHeatRequestType`, `coolantFlowBatActual` | DI + DIS `heatPowerActual`, shown only when the BMS/coolant state says battery heat is on. Otherwise 0. Without that state, the card stays on **—**. |
+| Other consumers | derived, or `otherKw` | Pack kW minus the other five cards, never below 0. Only once pack power and those five cards are all known. |
+
+`0` is a real value when the field (or its `*Available` flag) is present, for example a motor at rest. A missing getter, `null`, or `Available: false` keeps the card on **—**.
+
+Stock DashPilot does not send these fields yet. This dash is ready for them ahead of the app and firmware updates.
+
+To preview a filled dash in a browser, add `?mock=1` to the URL. That flag is only for checking the layout; it does not run in the car.
 
 ## Bridge contract
 
